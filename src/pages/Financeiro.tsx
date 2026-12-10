@@ -162,13 +162,12 @@ const Financeiro: React.FC = () => {
 
   const fetchData = async () => {
     let query = supabase.from('financial_records').select('*').order('date', { ascending: false });
-    
+
     if (filter.module !== 'all') {
       query = query.eq('module', filter.module);
     }
-    if (filter.branch !== 'all') {
-      query = query.eq('branch', filter.branch);
-    }
+    // O ramo é filtrado no cliente (abaixo), para o Centro de Custos poder
+    // mostrar TODOS os ramos de uma vez, independente do botão de ramo.
 
     const { data } = await query;
     if (data) setRecords(data);
@@ -202,20 +201,51 @@ const Financeiro: React.FC = () => {
   const cashExpense = records.filter(r => r.type === 'expense' && getBank(r) === 'Dinheiro').reduce((acc, r) => acc + (Number(r.amount) || 0), 0);
   const cashBalance = cashIncome - cashExpense;
 
-  // Prune list content according to active bank tab selection + período (range)
-  const filteredRecords = records.filter(r => {
-    if (!inRange(r.date, range.start, range.end)) return false;
+  const matchesBank = (r: FinancialRecord) => {
     if (bankFilter === 'all') return true;
     const rBank = getBank(r).toLowerCase();
     if (bankFilter === 'pagbank' && rBank === 'pagbank') return true;
     if (bankFilter === 'cora' && rBank === 'cora') return true;
     if (bankFilter === 'cash' && rBank === 'dinheiro') return true;
     return false;
+  };
+
+  // Prune list content according to bank + ramo + período (range)
+  const filteredRecords = records.filter(r => {
+    if (!inRange(r.date, range.start, range.end)) return false;
+    if (filter.branch !== 'all' && (r.branch || '') !== filter.branch) return false;
+    return matchesBank(r);
   });
 
   const totalIncome = filteredRecords.filter(r => r.type === 'income').reduce((acc, r) => acc + (Number(r.amount) || 0), 0);
   const totalExpense = filteredRecords.filter(r => r.type === 'expense').reduce((acc, r) => acc + (Number(r.amount) || 0), 0);
   const balance = totalIncome - totalExpense;
+
+  // -------- Centro de Custos por Ramo --------
+  // "Conta" do ramo = saldo acumulado (todas as datas). Período = entradas/saídas
+  // dentro do intervalo selecionado. Ignora o botão de ramo (mostra todos).
+  const RAMOS_CC = ['Filhote', 'Lobinho', 'Escoteiro', 'Senior', 'Pioneiro', 'Grupo'];
+  const branchOf = (r: FinancialRecord) => (r.branch && String(r.branch).trim()) || 'Sem ramo';
+  const ccBranches = Array.from(new Set([
+    ...RAMOS_CC,
+    ...records.map(branchOf),
+  ]));
+  const sum = (list: FinancialRecord[], t: 'income' | 'expense') =>
+    list.filter(r => r.type === t).reduce((acc, r) => acc + (Number(r.amount) || 0), 0);
+  const costCenters = ccBranches.map(b => {
+    const all = records.filter(r => branchOf(r) === b && matchesBank(r));
+    const periodo = all.filter(r => inRange(r.date, range.start, range.end));
+    const contaIn = sum(all, 'income');
+    const contaOut = sum(all, 'expense');
+    return {
+      branch: b,
+      conta: contaIn - contaOut,
+      entradas: sum(periodo, 'income'),
+      saidas: sum(periodo, 'expense'),
+      saldoPeriodo: sum(periodo, 'income') - sum(periodo, 'expense'),
+      count: periodo.length,
+    };
+  }).filter(cc => RAMOS_CC.includes(cc.branch) || cc.conta !== 0 || cc.count > 0);
 
   const chartData = [
     { name: 'Entradas', value: totalIncome },
@@ -224,7 +254,7 @@ const Financeiro: React.FC = () => {
 
   const COLORS = ['#10b981', '#ef4444'];
 
-  const branches = ['Lobinho', 'Escoteiro', 'Senior', 'Pioneiro', 'Grupo'];
+  const branches = ['Filhote', 'Lobinho', 'Escoteiro', 'Senior', 'Pioneiro', 'Grupo'];
   const modules = [
     { id: 'all', label: 'Todos os Módulos' },
     { id: 'lojinha', label: 'Lojinha' },
@@ -280,6 +310,55 @@ const Financeiro: React.FC = () => {
           )}>
             R$ {balance.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
           </p>
+        </div>
+      </div>
+
+      {/* Centro de Custos por Ramo */}
+      <div className="bg-white border border-gray-100 p-6 rounded-2xl shadow-sm">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+          <div>
+            <h3 className="text-sm font-black uppercase tracking-wider text-gray-700 flex items-center gap-2">
+              🎯 Centro de Custos por Ramo
+            </h3>
+            <p className="text-xs text-gray-400">
+              "Conta" = saldo acumulado do ramo (todas as datas). Entradas/saídas são do período selecionado ({rangeLabel(range.start, range.end)}).
+            </p>
+          </div>
+          {filter.branch !== 'all' && (
+            <button onClick={() => setFilter({ ...filter, branch: 'all' })}
+              className="self-start text-xs font-bold text-blue-600 hover:underline">
+              Ver todos os ramos
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {costCenters.map(cc => {
+            const selected = filter.branch === cc.branch;
+            return (
+              <button key={cc.branch} type="button"
+                onClick={() => setFilter({ ...filter, branch: selected ? 'all' : cc.branch })}
+                className={cn(
+                  "text-left p-4 rounded-xl border transition-all",
+                  selected ? "border-blue-500 ring-2 ring-blue-100 bg-blue-50/40" : "border-gray-100 hover:border-blue-200 bg-white"
+                )}>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-sm font-black text-gray-800 uppercase tracking-wide">{cc.branch}</span>
+                  <span className="text-[10px] font-bold text-gray-400">{cc.count} lanç.</span>
+                </div>
+                <p className="text-[10px] font-bold text-gray-400 uppercase">Conta (saldo acumulado)</p>
+                <p className={cn("text-2xl font-black", cc.conta >= 0 ? "text-blue-600" : "text-red-600")}>
+                  {fmtBRL(cc.conta)}
+                </p>
+                <div className="mt-2 flex items-center justify-between text-xs">
+                  <span className="text-green-600 font-bold">+ {fmtBRL(cc.entradas)}</span>
+                  <span className="text-red-500 font-bold">- {fmtBRL(cc.saidas)}</span>
+                </div>
+                <p className="mt-1 text-[11px] text-gray-500">
+                  Saldo no período: <span className={cn("font-bold", cc.saldoPeriodo >= 0 ? "text-gray-700" : "text-red-600")}>{fmtBRL(cc.saldoPeriodo)}</span>
+                </p>
+              </button>
+            );
+          })}
         </div>
       </div>
 
